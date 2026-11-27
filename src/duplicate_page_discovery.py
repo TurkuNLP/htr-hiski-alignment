@@ -36,6 +36,7 @@ class DuplicateConfig:
     row_data_column: str = "row_data"
     output_columns: tuple = (
         "row_data",
+        "row_data_filled",
         "col_names",
         "col_names_categorized",
         "possible_name",
