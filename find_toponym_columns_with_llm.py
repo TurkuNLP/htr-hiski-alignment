@@ -5,7 +5,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import orjson as json
-from dotenv import load_dotenv
 from tqdm import tqdm
 
 from src.toponym_column_detection import (
@@ -48,11 +47,6 @@ OUTPUT_COLUMNS = [
 ]
 
 
-def load_events(path):
-    with open(path, "rb") as fp:
-        return [json.loads(line) for line in fp if line.strip()]
-
-
 argparser = argparse.ArgumentParser()
 argparser.add_argument(
     "-i", "--input-dir", required=True, type=Path,
@@ -64,7 +58,6 @@ argparser.add_argument(
 )
 args = argparser.parse_args()
 
-load_dotenv()
 config = ToponymColumnDetectionConfig(
     model="Qwen/Qwen3.8-27B",
     max_mean_n_words=MAX_MEAN_N_WORDS,
