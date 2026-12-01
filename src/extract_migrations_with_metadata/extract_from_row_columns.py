@@ -83,10 +83,6 @@ def build_row(row_idx, row, cols, cols_categorized, metadata):
         "row_data": row_writing,
         "col_names": cols,
         "col_names_categorized": cols_categorized,
-        "possible_name": get_possible_name(row_writing, cols_categorized),
-        "possibly_related_toponyms": get_possibly_related_toponyms(
-            row_writing, cols_categorized
-        ),
         "file_row": row_idx,
         "has_information": get_has_information(row_writing, threshold=4),
         **metadata,

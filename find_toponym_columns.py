@@ -166,7 +166,7 @@ for events_json in tqdm(jsons):
     value_pos = {v: i for i, v in enumerate(all_values)}
 
     for e in events:
-        e["possibly_related_toponyms"] = None
+        e["possibly_related_toponyms"] = []
 
     groups = defaultdict(list)
     for e in info_records:
