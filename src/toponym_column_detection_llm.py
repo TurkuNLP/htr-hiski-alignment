@@ -162,6 +162,28 @@ def create_client(config: ToponymColumnDetectionConfig) -> LLM:
         language_model_only=True
     )
 
+def parse_output_text(text: str, config: ToponymColumnDetectionConfig) -> bool:
+    try:
+        answer = json.loads(text)
+        is_toponym = answer["is_toponym"]
+        if not isinstance(is_toponym, bool):
+            raise TypeError(
+                f"expected boolean is_toponym, got "
+                f"{type(is_toponym).__name__}"
+            )
+        logger.debug("llm column_type: %s", answer.get("column_type", ""))
+        return is_toponym
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        error = ValueError(f"unparseable answer: {text!r}")
+
+        if config.raise_on_error:
+            raise error from e
+        logger.warning(
+            "column classification failed, treated as non-toponym: %s",
+            error
+        )
+        return False
+
 
 def classify_columns(
     client: LLM, config: ToponymColumnDetectionConfig, columns: list[list[str]]
@@ -187,27 +209,9 @@ def classify_columns(
 
     answers = []
     for output in outputs:
-        text = output.outputs[0].text
-        try:
-            answer = json.loads(text)
-            is_toponym = answer["is_toponym"]
-            if not isinstance(is_toponym, bool):
-                raise TypeError(
-                    f"expected boolean is_toponym, got "
-                    f"{type(is_toponym).__name__}"
-                )
-            answers.append(is_toponym)
-            logger.debug("llm column_type: %s", answer.get("column_type", ""))
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
-            error = ValueError(f"unparseable answer: {text!r}")
-
-            if config.raise_on_error:
-                raise error from e
-            logger.warning(
-                "column classification failed, treated as non-toponym: %s",
-                error
-            )
-            answers.append(False)
+        output_text = output.outputs[0].text
+        answer = parse_output_text(output_text, config)
+        answers.append(answer)
 
     return answers
 
