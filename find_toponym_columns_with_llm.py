@@ -103,6 +103,7 @@ def main():
     
         groups = defaultdict(list)
         for e in events:
+            e["possibly_related_toponyms"] = []
             if e.get("has_information") is not True:
                 continue
             key = (e.get("book"), e.get("page_n"), e.get("side"), e.get("in/out"))
