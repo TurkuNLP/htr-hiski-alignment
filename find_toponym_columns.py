@@ -11,7 +11,11 @@ from tqdm.cli import tqdm
 
 from src.toponym_column_detection import (
     build_possibly_related_toponyms, compute_column_features,
-    find_toponym_columns, load_events, should_score_cell, transpose_page_table,
+    find_toponym_columns, is_candidate, should_score_cell,
+)
+
+from src.toponym_column_detection_utils import (
+    load_events, transpose_page_table
 )
 
 
@@ -99,39 +103,54 @@ combined_valid = [*valid_toponyms, *valid_months, *valid_marital_statuses]
 n_top = len(valid_toponyms)
 n_month = len(valid_months)
 
-MAX_CACHED_VALUES = 2_000_000
+MAX_CACHED_VALUES = 10_000_000
+INITIAL_CACHE_CAPACITY = 300_000
+CDIST_CHUNK_SIZE = 4_096
 
 score_index: dict[str, int] = {}
-score_table = np.empty((0, 3), dtype=np.float32)
+score_table = np.empty((INITIAL_CACHE_CAPACITY, 3), dtype=np.float32)
+n_cached = 0
+
+
+def ensure_cache_capacity(required: int) -> None:
+    global score_table
+    if required <= score_table.shape[0]:
+        return
+    new_cap = max(required, min(MAX_CACHED_VALUES, score_table.shape[0] * 2))
+    new_table = np.empty((new_cap, 3), dtype=np.float32)
+    new_table[:n_cached] = score_table[:n_cached]
+    score_table = new_table
 
 
 def score_values(values, combined_valid, n_top, n_month):
-    global score_table
+    global n_cached
 
     new = [v for v in values if v not in score_index]
 
-    if len(score_index) + len(new) > MAX_CACHED_VALUES:
+    if n_cached + len(new) > MAX_CACHED_VALUES:
         score_index.clear()
-        score_table = np.empty((0, 3), dtype=np.float32)
+        n_cached = 0
         new = list(values)
 
     if new:
-        sim = rapidfuzz.process.cdist(
-            new,
-            combined_valid,
-            scorer=SCORER,
-            score_cutoff=SCORE_CUTOFF,
-            workers=-1,
-            dtype=np.float32,
-        )
-        block = np.column_stack([
-            sim[:, :n_top].max(axis=1),
-            sim[:, n_top:n_top + n_month].max(axis=1),
-            sim[:, n_top + n_month:].max(axis=1),
-        ])
-        start = score_table.shape[0]
-        score_table = np.vstack([score_table, block])
-        score_index.update((v, start + i) for i, v in enumerate(new))
+        ensure_cache_capacity(n_cached + len(new))
+        for offset in range(0, len(new), CDIST_CHUNK_SIZE):
+            chunk = new[offset : offset + CDIST_CHUNK_SIZE]
+            sim = rapidfuzz.process.cdist(
+                chunk,
+                combined_valid,
+                scorer=SCORER,
+                score_cutoff=SCORE_CUTOFF,
+                workers=-1,
+                dtype=np.float32,
+            )
+            start = n_cached
+            end = start + len(chunk)
+            score_table[start:end, 0] = sim[:, :n_top].max(axis=1)
+            score_table[start:end, 1] = sim[:, n_top:n_top + n_month].max(axis=1)
+            score_table[start:end, 2] = sim[:, n_top + n_month:].max(axis=1)
+            score_index.update((v, start + i) for i, v in enumerate(chunk))
+            n_cached = end
 
     return np.fromiter(
         (score_index[v] for v in values), dtype=np.intp, count=len(values)
@@ -149,36 +168,54 @@ jsons = sorted(
 
 for events_json in tqdm(jsons):
     events = load_events(events_json)
-    info_records = [e for e in events if e["has_information"] is True]
-
-    all_values = tuple({
-        value for e in info_records
-        for value in e["row_data"] if should_score_cell(value)
-    })
-
-    value_idx = score_values(all_values, combined_valid, n_top, n_month)
-    rows = score_table[value_idx]
-
-    toponym_best = np.append(rows[:, 0], np.float32(0.0))
-    month_best = np.append(rows[:, 1], np.float32(0.0))
-    marital_best = np.append(rows[:, 2], np.float32(0.0))
-
-    value_pos = {v: i for i, v in enumerate(all_values)}
-
     for e in events:
         e["possibly_related_toponyms"] = []
 
     groups = defaultdict(list)
-    for e in info_records:
+    for e in events:
+        if e.get("has_information") is not True:
+            continue
         key = (e.get("book"), e.get("page_n"), e.get("side"), e.get("in/out"))
         if any(k is None for k in key):
             continue
         groups[key].append(e)
 
-    for members in tqdm(groups.values(), leave=False):
+    group_data = []
+    all_values_set = set()
+    for members in groups.values():
         group_cols_filled = transpose_page_table(
             [e["row_data_filled"] for e in members]
         )
+        candidate_mask = [
+            is_candidate(
+                col,
+                max_mean_n_words=MAX_MEAN_N_WORDS,
+                min_mean_alphabetic_value_len=MIN_MEAN_VALUE_LEN,
+            )
+            for col in group_cols_filled
+        ]
+        for col, candidate in zip(group_cols_filled, candidate_mask):
+            if candidate:
+                all_values_set.update(c for c in col if should_score_cell(c))
+        group_data.append((members, group_cols_filled, candidate_mask))
+
+    all_values = tuple(all_values_set)
+    if all_values:
+        value_idx = score_values(all_values, combined_valid, n_top, n_month)
+        rows = score_table[value_idx]
+        toponym_best = np.append(rows[:, 0], np.float32(0.0))
+        month_best = np.append(rows[:, 1], np.float32(0.0))
+        marital_best = np.append(rows[:, 2], np.float32(0.0))
+    else:
+        toponym_best = np.array([0.0], dtype=np.float32)
+        month_best = np.array([0.0], dtype=np.float32)
+        marital_best = np.array([0.0], dtype=np.float32)
+
+    value_pos = {v: i for i, v in enumerate(all_values)}
+
+    for members, group_cols_filled, candidate_mask in tqdm(group_data, leave=False):
+        if not any(candidate_mask):
+            continue
 
         column_features = compute_column_features(
             filled_columns=group_cols_filled,
@@ -186,13 +223,12 @@ for events_json in tqdm(jsons):
             toponym_best=toponym_best,
             month_best=month_best,
             marital_best=marital_best,
+            candidate_mask=candidate_mask,
         )
         group_toponym_cols = find_toponym_columns(
             column_features,
             min_score=MIN_SCORE,
             gap_threshold=GAP_THRESHOLD,
-            max_mean_n_words=MAX_MEAN_N_WORDS,
-            min_mean_alphabetic_value_len=MIN_MEAN_VALUE_LEN,
             marital_status_score_threshold=MARITAL_STATUS_SCORE_THRESHOLD,
             month_score_threshold=MONTH_SCORE_THRESHOLD,
         )
