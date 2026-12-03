@@ -1,22 +1,18 @@
-import orjson as json
-from functools import lru_cache
+from typing import Sequence
+
 import fastpercentile
 import numpy as np
 import rapidfuzz
-from itertools import zip_longest
+
+from src.toponym_column_detection_utils import (
+    column_mean_value_len,
+    is_place_category,
+    should_score_cell,
+)
 
 
 # Helper functions
 
-
-def load_events(path):
-    with open(path, "rb") as fp:
-        return [json.loads(line) for line in fp if line.strip()]
-
-def transpose_page_table(page_data):
-    return [
-        list(col) for col in zip_longest(*page_data, fillvalue="")
-    ]
 
 def fill_values(column, values_to_fill={'"', "1o", "do", "Do", "jo", "J"}):
     filled_cells = []
@@ -36,57 +32,6 @@ def fill_values(column, values_to_fill={'"', "1o", "do", "Do", "jo", "J"}):
             if cell not in values_to_fill:
                 last_value = cell
     return filled_cells
-
-
-def is_place_category(category: str) -> bool:
-    return (
-        category == "place"
-        or category.startswith("source")
-        or category.startswith("destination")
-    )
-
-
-def categorize_toponym_columns(
-    toponym_cols: list[int], col_names_categorized: list[str]
-) -> list[tuple[int, str]]:
-    """
-    Pair found columns with the place categories of the page, left to right.
-    """
-    place_categories = [
-        c for c in col_names_categorized if is_place_category(c)
-    ]
-    if place_categories:
-        return list(zip(toponym_cols, place_categories))
-    return [
-        (
-            col_idx, col_names_categorized[col_idx]
-            if col_idx < len(col_names_categorized)
-            else "unknown",
-        )
-        for col_idx in toponym_cols
-    ]
-
-
-@lru_cache(maxsize=None)
-def should_score_cell(cell: str, isdigit_threshold=0.5, min_len=2) -> bool:
-    """
-    Filter out cells that are unlikely to be toponyms regardless of content.
-    """
-    cell_len = len(cell)
-    if cell_len < min_len:
-        return False
-    if cell.isdigit():
-        return False
-    if cell.isalpha():
-        return True
-
-    if sum(c.isdigit() for c in cell) / cell_len >= isdigit_threshold:
-        return False
-
-    return True
-
-def column_mean_value_len(column):
-    return sum(map(len, column)) / len(column)
 
 def get_score_matrix(queries, choices, scorer, score_cutoff, workers):
     return rapidfuzz.process.cdist(
@@ -123,15 +68,73 @@ def aggregate_column_score(scores: np.ndarray, non_empty: np.ndarray, percentile
         return 0.0
     return float(fastpercentile.percentile(selected, percentile))
 
+def is_candidate(
+    filled_col: Sequence[str],
+    max_mean_n_words: float = 2.0,
+    min_mean_alphabetic_value_len: float = 3.0,
+    min_scorable_fraction: float = 0.25,
+    isdigit_threshold: float = 0.5,
+    min_cell_len: int = 2,
+) -> bool:
+    """
+    Heuristic check that a column can be a toponym column before scoring.
+    Matches is_candidate_column() in toponym_column_detection_llm.py.
+    """
+    non_empty = [c for c in filled_col if c]
+    if not non_empty:
+        return False
+
+    n_scorable = sum(
+        should_score_cell(c, isdigit_threshold, min_cell_len)
+        for c in non_empty
+    )
+    if n_scorable / len(non_empty) < min_scorable_fraction:
+        return False
+
+    mean_n_words = sum(len(c.split()) for c in filled_col) / len(filled_col)
+    if mean_n_words > max_mean_n_words:
+        return False
+
+    alphabetic = ["".join(filter(str.isalpha, c)) for c in filled_col]
+    if column_mean_value_len(alphabetic) < min_mean_alphabetic_value_len:
+        return False
+
+    return True
+
+
 def compute_column_features(
     filled_columns: list[list],
     value_pos: dict,
     toponym_best: np.ndarray,
     month_best: np.ndarray,
     marital_best: np.ndarray,
+    max_mean_n_words: float = 2.0,
+    min_mean_alphabetic_value_len: float = 3.0,
+    candidate_mask: Sequence[bool] | None = None,
 ):
+    if candidate_mask is None:
+        candidate_mask = [
+            is_candidate(
+                filled_col,
+                max_mean_n_words=max_mean_n_words,
+                min_mean_alphabetic_value_len=min_mean_alphabetic_value_len,
+            )
+            for filled_col in filled_columns
+        ]
+
     features = []
-    for filled_col in filled_columns:
+    for filled_col, candidate in zip(filled_columns, candidate_mask):
+        if not candidate:
+            features.append(
+                {
+                    "is_candidate": False,
+                    "toponym_score": 0.0,
+                    "month_score": 0.0,
+                    "marital_status_score": 0.0,
+                }
+            )
+            continue
+
         n = len(filled_col)
         non_empty = np.fromiter((bool(c) for c in filled_col), dtype=bool, count=n)
         flags = np.fromiter(
@@ -145,12 +148,9 @@ def compute_column_features(
         )
         idx = np.where(flags, idx, -1)
 
-        non_empty_only_alphabetic = [
-            "".join(filter(str.isalpha, c)) for c in filled_col
-        ]
-
         features.append(
             {
+                "is_candidate": True,
                 "toponym_score": aggregate_column_score(
                     toponym_best[idx], non_empty
                 ),
@@ -160,27 +160,18 @@ def compute_column_features(
                 "marital_status_score": aggregate_column_score(
                     marital_best[idx], non_empty
                 ),
-                "mean_n_words": (
-                    float(np.mean([len(c.split()) for c in filled_col]))
-                    if filled_col
-                    else 0.0
-                ),
-                "mean_alphabetic_value_len": column_mean_value_len(
-                    non_empty_only_alphabetic
-                ),
             }
         )
 
     return features
 
+
 def find_toponym_columns(
-    column_features,
-    min_score=0.5,
-    gap_threshold=0.1,
-    max_mean_n_words=2.0,
-    min_mean_alphabetic_value_len=3,
-    marital_status_score_threshold=0.75,
-    month_score_threshold=0.75
+    column_features: Sequence,
+    min_score: float = 0.5,
+    gap_threshold: float = 0.1,
+    marital_status_score_threshold: float = 0.75,
+    month_score_threshold: float = 0.75,
 ):
     scores = np.array([f["toponym_score"] for f in column_features])
     sorted_indices = np.argsort(scores)[::-1]
@@ -188,21 +179,12 @@ def find_toponym_columns(
 
     selected = []
     for i, (idx, score) in enumerate(zip(sorted_indices, sorted_scores)):
+        if not column_features[idx].get("is_candidate", True):
+            continue
         if score < min_score:
             break
         if i > 0 and (sorted_scores[i - 1] - score) > gap_threshold:
             break
-
-        # Filter away column that is most likely for names
-        if column_features[idx]["mean_n_words"] > max_mean_n_words:
-            continue
-
-        # Filter away columns with only short strings
-        if (
-            column_features[idx]["mean_alphabetic_value_len"]
-            < min_mean_alphabetic_value_len
-        ):
-            continue
 
         # Filter away marital status column
         marital_status_score = column_features[idx]["marital_status_score"]

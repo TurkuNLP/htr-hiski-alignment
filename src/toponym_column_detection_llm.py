@@ -1,11 +1,14 @@
-from functools import lru_cache
-from itertools import zip_longest
 import orjson as json
 import logging
 from dataclasses import dataclass, field
 
 from vllm import LLM, SamplingParams
 from vllm.sampling_params import StructuredOutputsParams
+
+from src.toponym_column_detection_utils import (
+    column_mean_value_len,
+    should_score_cell,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,35 +86,6 @@ class ToponymColumnDetectionConfig:
             part.strip() for part in parts if part.strip()
         )
 
-def load_events(path):
-    with open(path, "rb") as fp:
-        return [json.loads(line) for line in fp if line.strip()]
-
-def transpose_page_table(page_data):
-    return [
-        list(col) for col in zip_longest(*page_data, fillvalue="")
-    ]
-
-@lru_cache(maxsize=None)
-def should_score_cell(cell: str, isdigit_threshold=0.5, min_len=2) -> bool:
-    """
-    Filter out cells that are unlikely to be toponyms regardless of content.
-    """
-    cell_len = len(cell)
-    if cell_len < min_len:
-        return False
-    if cell.isdigit():
-        return False
-    if cell.isalpha():
-        return True
-
-    if sum(c.isdigit() for c in cell) / cell_len >= isdigit_threshold:
-        return False
-
-    return True
-
-def column_mean_value_len(column):
-    return sum(map(len, column)) / len(column)
 
 def is_candidate_column(
     column: list[str], config: ToponymColumnDetectionConfig
@@ -256,32 +230,3 @@ def find_toponym_columns_batch(
         if answer:
             result[page_i].append(col_i)
     return result
-
-
-def is_place_category(category: str) -> bool:
-    return (
-        category == "place"
-        or category.startswith("source")
-        or category.startswith("destination")
-    )
-
-
-def categorize_toponym_columns(
-    toponym_cols: list[int], col_names_categorized: list[str]
-) -> list[tuple[int, str]]:
-    """
-    Pair found columns with the place categories of the page, left to right.
-    """
-    place_categories = [
-        c for c in col_names_categorized if is_place_category(c)
-    ]
-    if place_categories:
-        return list(zip(toponym_cols, place_categories))
-    return [
-        (
-            col_idx, col_names_categorized[col_idx]
-            if col_idx < len(col_names_categorized)
-            else "unknown",
-        )
-        for col_idx in toponym_cols
-    ]

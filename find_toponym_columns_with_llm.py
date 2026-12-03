@@ -10,11 +10,13 @@ from tqdm import tqdm
 
 from src.toponym_column_detection_llm import (
     ToponymColumnDetectionConfig,
+    create_client,
+    find_toponym_columns_batch,
+)
+from src.toponym_column_detection_utils import (
     load_events,
     categorize_toponym_columns,
     transpose_page_table,
-    create_client,
-    find_toponym_columns_batch,
 )
 
 MAX_MEAN_N_WORDS = 3.0
@@ -76,6 +78,12 @@ def main():
     )
     output_dir = args.output_dir / "test" if args.test else args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
+    leftovers_path = output_dir / "leftover_toponym_cols.json"
+    leftovers = (
+        json.loads(leftovers_path.read_bytes())
+        if leftovers_path.exists() and not args.test
+        else {}
+    )
     jsonl_files = sorted(
         args.input_dir.glob("*.jsonl"),
         key=lambda x: x.stat().st_size,
@@ -119,10 +127,21 @@ def main():
             pages_filled, config, client
         )
     
-        for members, toponym_cols in zip(groups.values(), toponym_cols_per_page):
+        leftovers_updated = False
+        for (group_key, members), toponym_cols in zip(
+            groups.items(), toponym_cols_per_page
+        ):
             toponyms = categorize_toponym_columns(
                 toponym_cols, members[0]["col_names_categorized"]
             )
+            matched_cols = {col_idx for col_idx, _ in toponyms}
+            page_leftovers = [
+                col_idx for col_idx in toponym_cols if col_idx not in matched_cols
+            ]
+            if page_leftovers:
+                book, page_n, side, direction = group_key
+                leftovers[f"{book}/{page_n}/{side}/{direction}"] = page_leftovers
+                leftovers_updated = True
             for e in members:
                 row = e["row_data_filled"]
                 e["possibly_related_toponyms"] = [
@@ -135,6 +154,13 @@ def main():
             for e in events:
                 fp.write(json.dumps({k: e.get(k) for k in OUTPUT_COLUMNS}) + b"\n")
         tmp_path.replace(output_path)
+
+        if leftovers_updated:
+            leftovers_tmp = leftovers_path.with_name(leftovers_path.name + ".tmp")
+            leftovers_tmp.write_bytes(
+                json.dumps(leftovers, option=json.OPT_INDENT_2)
+            )
+            leftovers_tmp.replace(leftovers_path)
 
 if __name__ == "__main__":
     main()
