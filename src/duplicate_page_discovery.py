@@ -39,8 +39,6 @@ class DuplicateConfig:
         "row_data_filled",
         "col_names",
         "col_names_categorized",
-        "possible_name",
-        "possibly_related_toponyms",
         "has_information",
         "year_prediction",
         "book_year_start",
