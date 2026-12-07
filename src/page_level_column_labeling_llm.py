@@ -73,7 +73,7 @@ class ToponymColumnDetectionConfig:
         "Use the exact same column ID keys as the input. Each value must be an "
         'object with keys "column_type" and "is_toponym": '
         '{'
-            'col_2":{'
+            '"col_2":{'
                 '"column_type":"toponyms"|"names"|"dates"|"numbers"|"other",'
                 '"is_toponym":true|false'
             '},'

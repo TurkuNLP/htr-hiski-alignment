@@ -99,8 +99,8 @@ def main() -> None:
         "--test",
         action="store_true",
         help=(
-            f"Process only the {TEST_N_FILES} smallest files and write "
-            "results to OUTPUT_DIR/test, overwriting existing test outputs"
+            f"Process only the {TEST_N_FILES} largest files and write results "
+            "to OUTPUT_DIR/test, overwriting existing test outputs"
         ),
     )
     parser.add_argument(
@@ -139,12 +139,15 @@ def main() -> None:
         events = load_events(events_path)
 
         groups = defaultdict(list)
+        skipped_keys = set()
         for event in events:
             if event.get("has_information") is not True:
                 continue
             group_key = get_group_key(event)
             if None in group_key:
-                print("Skipping group with incomplete key:", group_key)
+                if group_key not in skipped_keys:
+                    skipped_keys.add(group_key)
+                    print("Skipping group with incomplete key:", group_key)
                 continue
             groups[group_key].append(event)
 
