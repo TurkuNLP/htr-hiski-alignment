@@ -77,6 +77,19 @@ def gather_file_paths(
         )
     return all_file_paths
 
+def lookup_page_year(
+    book_page_side_to_year: dict, book: str, page_n: int, side: str
+) -> int:
+    """Resolve page year; merged 'both' pages fall back to left then right."""
+    sides = ("both", "left", "right") if side == "both" else (side,)
+    for candidate_side in sides:
+        key = f"{book}/{page_n}/{candidate_side}"
+        year = book_page_side_to_year.get(key, 0)
+        if year:
+            return int(year)
+    return 0
+
+
 def build_row(row_idx, row, cols, cols_categorized, metadata):
     row_writing = row[0]
     return {
@@ -158,7 +171,9 @@ def iter_book_rows(
                 split_path = file_path.split("_")
                 page_n = int(split_path[-3])
                 side = split_path[-2]
-                year = book_page_side_to_year.get(f"{book}/{page_n}/{side}", 0)
+                year = lookup_page_year(
+                    book_page_side_to_year, book, page_n, side
+                )
                 cols = print_type_and_side_to_cols.get(print_type, {}).get(
                     side, []
                 )
