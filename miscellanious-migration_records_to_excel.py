@@ -10,7 +10,7 @@ import xlsxwriter
 COLUMN_ORDER = [
     "row_data",
     "row_data_filled",
-    "possibly_related_toponyms",
+    "toponyms",
     "col_names",
     "col_names_categorized",
     "year_prediction",
@@ -31,6 +31,7 @@ COLUMN_ORDER = [
     "side",
     "file_row",
     "file_path",
+    "col_labels"
 ]
 
 BOOL_COLUMNS = {"duplicate", "has_information"}
