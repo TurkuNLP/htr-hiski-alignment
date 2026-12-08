@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 import argparse
-import json
 from pathlib import Path
-import pandas as pd
 from rapidfuzz import fuzz
 from tqdm.cli import tqdm
 
@@ -39,7 +37,10 @@ def parse_args():
         "--max-year-difference",
         type=int,
         default=0,
-        help="Maximum allowed year difference for matching (default: 1)"
+        help=(
+            "Maximum allowed year difference between book year ranges and "
+            "page year predictions (default: 0)"
+        ),
     )
     parser.add_argument(
         "--min-info-count",
@@ -96,9 +97,6 @@ USE_FILLED_VALUES = args.use_filled_values
 
 # Load data
 
-with open("outputs/json/book_ids.json", "r") as fp:
-    book_id_to_info = json.load(fp)
-
 # Duplicate page discovery
 jsonls = tuple(INPUT_DIR.glob("*.jsonl"))
 config = DuplicateConfig(
@@ -111,7 +109,7 @@ config = DuplicateConfig(
     min_info_count=MIN_INFO_COUNT,
     join_char=JOIN_CHAR,
     row_data_column="row_data_filled" if USE_FILLED_VALUES else "row_data",
-    strict_directions=("in", "out", "out:abroad", "out:?")
+    strict_directions={"in", "out"}
 )
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

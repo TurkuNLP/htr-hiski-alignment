@@ -1,4 +1,4 @@
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from itertools import chain, product
 import json
@@ -27,8 +27,10 @@ class DuplicateConfig:
     threshold: float = 0.6
     scorer: Callable = distance.Levenshtein.normalized_similarity
     max_duplicate_of_entries: int = 3
-    all_directions: tuple = ("in", "out", "both", "?")
-    strict_directions: tuple = ("in", "out")
+    all_directions: set = {
+        "in", "out", "both", "?", "out:?", "abroad", "out:abroad"
+    }
+    strict_directions: set = {"in", "out"}
     allow_unknown_directions: bool = True
     min_info_count: int = 1
     join_char: str = ""
@@ -58,6 +60,8 @@ class DuplicateConfig:
         "image_range_start",
         "image_range_end",
         "file_path",
+        "col_labels",
+        "toponyms"
     )
 
 
@@ -147,13 +151,21 @@ def group_by_direction(
     return by_dir
 
 
+def parse_year(value) -> int | None:
+    if value is None or pd.isna(value):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def build_page_records(
-    parish_df: pd.DataFrame, config:DuplicateConfig, join_char: str = ""
+    parish_df: pd.DataFrame, config: DuplicateConfig, join_char: str = ""
 ) -> list[dict]:
     """
     One record per (book, page_n, side). Each record carries the joined page
-    text and its character Counter, computed once and reused for every
-    comparison involving the page.
+    text.
     """
     row_data_column = config.row_data_column
     aggregated = (
@@ -163,30 +175,38 @@ def build_page_records(
             is_ap=("is_ap", "first"),
             in_out=("in/out", "first"),
             year_prediction=("year_prediction", "first"),
-            info_count=("has_information", "sum"),  # count of rows with information
+            book_year_start=("book_year_start", "first"),
+            book_year_end=("book_year_end", "first"),
+            info_count=("has_information", "sum"),
             row_data_list=(
                 row_data_column,
-                lambda x: list(chain.from_iterable(x)),
+                lambda x: list(chain.from_iterable(r for r in x if r)),
             ),
             row_indices=("row_data", lambda x: x.index.tolist()),
         )
     )
     pages = aggregated.to_dict(orient="records")
     for p in pages:
-        p["text"] = join_char.join(p["row_data_list"])
-        p["char_counter"] = Counter(p["text"])
+        p["book_year_start"] = parse_year(p["book_year_start"])
+        p["book_year_end"] = parse_year(p["book_year_end"])
+        p["text"] = join_char.join(
+            [val for val in p["row_data_list"] if val and val.strip() != ""]
+        )
     return pages
 
 
 def compute_book_order(pages: list[dict]) -> list[str]:
-    """AP books first (reference), then non-AP books by descending informative event count."""
-    ap_books = {p["book"] for p in pages if p["is_ap"] is True}
+    """AP books first, then non-AP books, each by descending info_count."""
+    ap_counts: dict[str, int] = defaultdict(int)
     non_ap_counts: dict[str, int] = defaultdict(int)
     for p in pages:
-        if p["is_ap"] is not True:
+        if p["is_ap"] is True:
+            ap_counts[p["book"]] += p["info_count"]
+        else:
             non_ap_counts[p["book"]] += p["info_count"]
-    non_ap_order = sorted(non_ap_counts, key=lambda b: -non_ap_counts[b])
-    return list(ap_books) + non_ap_order
+    ap_order = sorted(ap_counts, key=lambda b: (-ap_counts[b], b))
+    non_ap_order = sorted(non_ap_counts, key=lambda b: (-non_ap_counts[b], b))
+    return ap_order + non_ap_order
 
 
 # Similarity
@@ -216,21 +236,63 @@ def page_similarity_matrix(
     return sim
 
 def year_inside_valid_bounds(year, valid_year_bounds):
+    if year is None:
+        return False
     return (
         year >= valid_year_bounds[0]
         and year <= valid_year_bounds[1]
     )
+
+
+def books_years_overlap(
+    ref_pages: list[dict],
+    cand_pages: list[dict],
+    max_year_diff: int,
+    allow_invalid_years: bool,
+) -> bool:
+    """True if the two books' year ranges are within max_year_diff years."""
+
+    # Set values to 0 if None or not found
+    ref_start = ref_pages[0].get("book_year_start", 0) or 0
+    ref_end = ref_pages[0].get("book_year_end", 0) or 0
+    cand_start = cand_pages[0].get("book_year_start", 0) or 0
+    cand_end = cand_pages[0].get("book_year_end", 0) or 0
+
+    bounds = (ref_start, ref_end, cand_start, cand_end)
+    if any(y <= 0 for y in bounds):
+        return allow_invalid_years
+
+    return (
+        ref_start <= cand_end + max_year_diff
+        and cand_start <= ref_end + max_year_diff
+    )
+
 
 # Duplicate discovery
 def select_year_eligible(
     cand_dir_pages: list[dict],
     ref_year: int,
     max_year_diff: int,
+    valid_year_bounds: tuple[int, int],
+    allow_invalid_years: bool,
 ) -> list[dict]:
-    return [
-        page for page in cand_dir_pages
-        if abs(page["year_prediction"] - ref_year) <= max_year_diff
-    ]
+    # When invalid years are allowed, out-of-bounds years (e.g. 0) act as
+    # wildcards that match any page year.
+    if allow_invalid_years and not year_inside_valid_bounds(
+        ref_year, valid_year_bounds
+    ):
+        return cand_dir_pages
+
+    eligible = []
+    for page in cand_dir_pages:
+        cand_year = page["year_prediction"]
+        if allow_invalid_years and not year_inside_valid_bounds(
+            cand_year, valid_year_bounds
+        ):
+            eligible.append(page)
+        elif abs(cand_year - ref_year) <= max_year_diff:
+            eligible.append(page)
+    return eligible
 
 
 def match_ref_group_to_candidates(
@@ -280,6 +342,8 @@ def match_book_pair(
                 cand_dir_pages,
                 ref_year,
                 max_year_diff=config.max_year_diff,
+                valid_year_bounds=config.valid_year_prediction_bounds,
+                allow_invalid_years=config.allow_invalid_years,
             )
             if not year_eligible:
                 continue
@@ -303,7 +367,7 @@ def find_duplicate_pages(
     # exclude pages with years out of bounds
     if config.allow_invalid_years is False:
         pages_to_compare = [
-            p for p in pages if year_inside_valid_bounds(
+            p for p in pages_to_compare if year_inside_valid_bounds(
                 p["year_prediction"], config.valid_year_prediction_bounds
             )
         ]
@@ -312,12 +376,18 @@ def find_duplicate_pages(
     duplicate_page_matches: dict[PageKey, list] = defaultdict(list)
     valid_direction_pairs = build_valid_direction_pairs(
         all_directions=config.all_directions,
-        strict_directions=set(config.strict_directions),
-        allow_unknown_directions=True
+        strict_directions=config.strict_directions,
+        allow_unknown_directions=config.allow_unknown_directions,
     )
 
     for i, ref_book in enumerate(book_order[:-1]):
-        ref_pages = book_to_pages[ref_book]
+        # Skip pages already marked as duplicates to make duplicate_of always
+        # points to a non-duplicate page.
+        ref_pages = [
+            p for p in book_to_pages[ref_book]
+            if (p["book"], p["page_n"], p["side"])
+            not in duplicate_page_matches
+        ]
         if not ref_pages:
             continue
         ref_by_dir_year = group_by_direction_and_year(ref_pages)
@@ -325,6 +395,13 @@ def find_duplicate_pages(
         for cand_book in book_order[i + 1:]:
             cand_pages = book_to_pages[cand_book]
             if not cand_pages:
+                continue
+            if not books_years_overlap(
+                ref_pages,
+                cand_pages,
+                max_year_diff=config.max_year_diff,
+                allow_invalid_years=config.allow_invalid_years,
+            ):
                 continue
             match_book_pair(
                 ref_by_dir_year=ref_by_dir_year,
@@ -381,8 +458,6 @@ def process_parish(
         parish_df, pages, matches, config.max_duplicate_of_entries
     )
     output_columns = list(config.output_columns)
-    if config.row_data_column == "row_data_filled":
-        output_columns.append("row_data_filled")
 
     write_parish_jsonl(
         parish_df,
