@@ -6,11 +6,12 @@ from natsort import natsorted
 from src.csv_pages_to_names import read_files
 from collections import defaultdict
 from tqdm.cli import tqdm
-from src.extract_migrations_with_metadata.extract_from_row_columns import(
+from src.extract_migrations_with_metadata.extract_from_row_columns import (
     build_row,
     gather_file_paths,
+    lookup_page_year,
     parish_output_path,
-    parse_book_name
+    parse_book_name,
 )
 import json
 import orjson
@@ -147,7 +148,9 @@ def iter_book_rows(book, image_ranges):
                 split_path = file_path.split("_")
                 page_n = int(split_path[-3])
                 side = split_path[-2]
-                year = book_page_side_to_year.get(f"{book}/{page_n}/{side}", 0)
+                year = lookup_page_year(
+                    book_page_side_to_year, book, page_n, side
+                )
                 cols, cols_categorized = get_columns(print_type, side)
                 metadata = {
                     "year_prediction": int(year),

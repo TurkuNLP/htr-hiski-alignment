@@ -16,5 +16,5 @@ echo "Filling columns"
     --input-dir "$RESULT_DIR/0-with-metadata" \
     --output-dir "$RESULT_DIR/1-with-filled-columns"
 
-echo "$RESULTS_DIR/1-with-filled-columns ready for column labeling."
+echo "$RESULT_DIR/1-with-filled-columns ready for column labeling."
 echo "When done, add column labels to $RESULT_DIR/labeled_columns"

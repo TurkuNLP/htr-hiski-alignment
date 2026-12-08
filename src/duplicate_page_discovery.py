@@ -27,10 +27,10 @@ class DuplicateConfig:
     threshold: float = 0.6
     scorer: Callable = distance.Levenshtein.normalized_similarity
     max_duplicate_of_entries: int = 3
-    all_directions: set = {
+    all_directions: frozenset[str] = frozenset((
         "in", "out", "both", "?", "out:?", "abroad", "out:abroad"
-    }
-    strict_directions: set = {"in", "out"}
+    ))
+    strict_directions: frozenset[str] = frozenset(("in", "out"))
     allow_unknown_directions: bool = True
     min_info_count: int = 1
     join_char: str = ""
@@ -250,7 +250,7 @@ def books_years_overlap(
     max_year_diff: int,
     allow_invalid_years: bool,
 ) -> bool:
-    """True if the two books' year ranges are within max_year_diff years."""
+    """True if book year ranges are within max_year_diff years."""
 
     # Set values to 0 if None or not found
     ref_start = ref_pages[0].get("book_year_start", 0) or 0

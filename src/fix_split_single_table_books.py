@@ -58,7 +58,7 @@ def find_book_files(
 ):
     parish, doctype, year_start, year_end = parse_book_name(book)
     book_directory = (
-        f"{input_dir}{parish}/{doctype}_{year_start}-{year_end}_{source}"
+        f"{input_dir}/{parish}/{doctype}_{year_start}-{year_end}_{source}"
     )
 
     side_filter = "" if side == "both" else side
