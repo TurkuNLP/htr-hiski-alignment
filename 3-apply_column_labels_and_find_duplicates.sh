@@ -7,7 +7,7 @@ RESULT_DIR="outputs/json/migration_records_parish_jsonls"
 echo "Applying column labels"
 ./apply_column_labels.py \
     --input-dir "$RESULT_DIR/1-with-filled-columns" \
-    --output-dir "$RESULT_DIR/2-with-duplicate-info" \
+    --output-dir "$RESULT_DIR/2-with-labeled-columns" \
     --labels "$RESULT_DIR/labeled_columns"
 
 echo "Finding duplicates"
