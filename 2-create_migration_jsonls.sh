@@ -16,19 +16,5 @@ echo "Filling columns"
     --input-dir "$RESULT_DIR/0-with-metadata" \
     --output-dir "$RESULT_DIR/1-with-filled-columns"
 
-echo "Finding duplicates"
-./extracting-migrations-overlap_discovery.py \
-    --input-dir "$RESULT_DIR/1-with-filled-columns" \
-    --output-dir "$RESULT_DIR/2-with-duplicate-info" \
-    --scorer "ratio" \
-    --scorer-threshold 75 \
-    --max-year-difference 0 \
-    --min-info-count 2 \
-    --allow-invalid-years \
-    --allow-unknown-directions
-
-echo "Finding toponym columns"
-./find_toponym_columns.py \
-    --input-dir "$RESULT_DIR/2-with-duplicate-info" \
-    --output-dir "$RESULT_DIR/3-final" \
-    --valid-toponyms "data/json/placenames.jsonl"
+echo "$RESULTS_DIR/1-with-filled-columns ready for column labeling."
+echo "When done, add column labels to $RESULT_DIR/labeled_columns"

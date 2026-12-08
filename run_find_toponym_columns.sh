@@ -10,7 +10,8 @@
 #SBATCH --output=slurm-%x-%j.out
 
 # Usage: sbatch run-find-toponym-columns-roihu.sh -i INPUT_DIR -o OUTPUT_DIR
-# Test run: sbatch --partition=gputest --time=00:15:00 run-find-toponym-columns-roihu.sh -i SMALL_INPUT_DIR -o TEST_OUTPUT_DIR
+# Test run: sbatch --partition=gputest --time=00:15:00 run-find-toponym-columns-roihu.sh -i INPUT_DIR -o OUTPUT_DIR --test
+#           or sbatch --partition=gputest --time=00:15:00 run-find-toponym-columns-roihu.sh -i INPUT_DIR -o OUTPUT_DIR --test-parishes "1,2,3"
 # Download the model on a login node beforehand (e.g. hf download Qwen/Qwen3.8-27B);
 
 # Environment created on a roihu-gpu login node (vllm, orjson, tqdm)
