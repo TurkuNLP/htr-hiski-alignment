@@ -58,14 +58,16 @@ def find_book_files(
 ):
     parish, doctype, year_start, year_end = parse_book_name(book)
     book_directory = (
-        f"{input_dir}/{parish}/{doctype}_{year_start}-{year_end}_{source}"
+        Path(input_dir)
+        / parish
+        / f"{doctype}_{year_start}-{year_end}_{source}"
     )
 
     side_filter = "" if side == "both" else side
     image_range = range(img_range_start, img_range_end + 1)
 
     found_files = natsorted(
-        map(str, Path(book_directory).glob(f"*{side_filter}*.csv"))
+        map(str, book_directory.glob(f"*{side_filter}*.csv"))
     )
     return [f for f in found_files if int(f.split("_")[-3]) in image_range]
 
@@ -91,12 +93,12 @@ def read_pages(file_paths):
 
 
 def group_paths_by_page(file_paths):
-    pages = defaultdict(dict)
-    for path in file_paths:
+    pages = defaultdict(lambda: {"left": [], "right": []})
+    for path in dict.fromkeys(file_paths):
         match = PAGE_SIDE_PATTERN.search(path)
         page_number = int(match.group(1))
         side = match.group(2)
-        pages[page_number][side] = path
+        pages[page_number][side].append(path)
     return pages
 
 
@@ -107,29 +109,48 @@ def merge_rows(left_page, right_page):
     ]
 
 
+def _pick_fullest(paths: list[str], pages_map: dict) -> str:
+    def score(path: str) -> tuple[int, int]:
+        rows = pages_map[path]
+        n_chars = sum(len(str(cell).strip()) for row in rows for cell in row[0])
+        return (n_chars, len(rows))
+
+    return max(paths, key=score)
+
+
+def _rename_side(path: str, old_side: str, new_side: str = "both") -> str:
+    src = Path(path)
+    return str(src.with_name(src.name.replace(f"_{old_side}_", f"_{new_side}_")))
+
+
 def merge_sides(file_paths):
-    left_files = [path for path in file_paths if "left" in path]
-    right_files = [path for path in file_paths if "right" in path]
+    pages_by_num = group_paths_by_page(file_paths)
+    left_files = [
+        path for sides in pages_by_num.values() for path in sides["left"]
+    ]
+    right_files = [
+        path for sides in pages_by_num.values() for path in sides["right"]
+    ]
 
     left_pages = read_pages(left_files)
     right_pages = read_pages(right_files)
 
     merged_pages = {}
-    for sides in group_paths_by_page(file_paths).values():
-        left_file = sides.get("left")
-        right_file = sides.get("right")
+    for sides in pages_by_num.values():
+        left_list = sides["left"]
+        right_list = sides["right"]
 
-        if left_file and right_file:
-            rows = merge_rows(left_pages[left_file], right_pages[right_file])
-            merged_pages[left_file.replace("_left_", "_both_")] = rows
-        elif left_file:
-            merged_pages[left_file.replace("_left_", "_both_")] = left_pages[
-                left_file
-            ]
-        elif right_file:
-            merged_pages[right_file.replace("_right_", "_both_")] = (
-                right_pages[right_file]
-            )
+        if left_list and right_list:
+            lf = _pick_fullest(left_list, left_pages)
+            rf = _pick_fullest(right_list, right_pages)
+            rows = merge_rows(left_pages[lf], right_pages[rf])
+            merged_pages[_rename_side(lf, "left")] = rows
+        elif left_list:
+            for lf in left_list:
+                merged_pages[_rename_side(lf, "left")] = left_pages[lf]
+        elif right_list:
+            for rf in right_list:
+                merged_pages[_rename_side(rf, "right")] = right_pages[rf]
 
     return merged_pages
 
@@ -138,7 +159,7 @@ def merge_sides(file_paths):
 
 
 def to_output_path(path, input_dir, output_dir):
-    return Path(path.replace(input_dir, output_dir))
+    return Path(output_dir) / Path(path).relative_to(input_dir)
 
 
 def write_page(path, rows, delimiter=","):
@@ -149,9 +170,10 @@ def write_page(path, rows, delimiter=","):
 
 
 def replace_with_merged(original_files, input_dir, output_dir):
-    merged_pages = merge_sides(original_files)
+    unique_originals = list(dict.fromkeys(original_files))
+    merged_pages = merge_sides(unique_originals)
 
-    for original_file in original_files:
+    for original_file in unique_originals:
         to_output_path(original_file, input_dir, output_dir).unlink()
 
     for path, rows in merged_pages.items():

@@ -7,7 +7,8 @@ from pathlib import Path
 import orjson as json
 from tqdm import tqdm
 
-from src.toponym_column_detection import fill_values, transpose_page_table
+from src.toponym_column_detection import fill_values
+from src.toponym_column_detection_utils import transpose_page_table
 
 VALUES_TO_FILL = {
     '"',

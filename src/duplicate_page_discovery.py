@@ -1,6 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import chain, product
+from itertools import product
 import json
 from pathlib import Path
 from typing import Callable
@@ -33,9 +33,11 @@ class DuplicateConfig:
     strict_directions: frozenset[str] = frozenset(("in", "out"))
     allow_unknown_directions: bool = True
     min_info_count: int = 1
+    min_names_chars: int = 10
     join_char: str = ""
     n_workers: int = -1
     row_data_column: str = "row_data"
+    name_column_type: str = "names"
     output_columns: tuple = (
         "row_data",
         "row_data_filled",
@@ -160,39 +162,74 @@ def parse_year(value) -> int | None:
         return None
 
 
+def extract_name_col_indices(
+    col_labels: dict, column_type: str
+) -> list[int]:
+    indices = []
+    for col_key, meta in col_labels.items():
+        if (meta or {}).get("column_type") == column_type:
+            indices.append(int(col_key.split("_")[1]))
+    return sorted(indices)
+
+
+def _first_label_dict(col_labels_series) -> dict:
+    for entry in col_labels_series:
+        if isinstance(entry, dict) and entry:
+            return entry
+    return {}
+
+
 def build_page_records(
     parish_df: pd.DataFrame, config: DuplicateConfig, join_char: str = ""
 ) -> list[dict]:
     """
-    One record per (book, page_n, side). Each record carries the joined page
-    text.
+    One record per (book, page_n, side) with both full-page text and
+    name-column text (when available and >= config.min_names_chars).
     """
     row_data_column = config.row_data_column
-    aggregated = (
-        parish_df.groupby(["book", "page_n", "side"], as_index=False)
-        .agg(
-            book_source=("book_source", "first"),
-            is_ap=("is_ap", "first"),
-            in_out=("in/out", "first"),
-            year_prediction=("year_prediction", "first"),
-            book_year_start=("book_year_start", "first"),
-            book_year_end=("book_year_end", "first"),
-            info_count=("has_information", "sum"),
-            row_data_list=(
-                row_data_column,
-                lambda x: list(chain.from_iterable(r for r in x if r)),
-            ),
-            row_indices=("row_data", lambda x: x.index.tolist()),
-        )
+    aggregated = parish_df.groupby(
+        ["book", "page_n", "side"], as_index=False
+    ).agg(
+        book_source=("book_source", "first"),
+        is_ap=("is_ap", "first"),
+        in_out=("in/out", "first"),
+        year_prediction=("year_prediction", "first"),
+        book_year_start=("book_year_start", "first"),
+        book_year_end=("book_year_end", "first"),
+        info_count=("has_information", "sum"),
+        col_labels=("col_labels", _first_label_dict),
+        rows=(row_data_column, list),
+        row_indices=("row_data", lambda x: x.index.tolist()),
     )
     pages = aggregated.to_dict(orient="records")
     for p in pages:
         p["book_year_start"] = parse_year(p["book_year_start"])
         p["book_year_end"] = parse_year(p["book_year_end"])
-        p["text"] = join_char.join(
-            [val for val in p["row_data_list"] if val and val.strip() != ""]
+        rows = p.pop("rows")
+        col_labels = p.pop("col_labels")
+
+        full_cells = [
+            val
+            for row in rows
+            if row
+            for val in row
+            if val and val.strip() != ""
+        ]
+        p["text"] = join_char.join(full_cells)
+
+        name_cols = extract_name_col_indices(
+            col_labels, config.name_column_type
+        )
+        name_cells = [
+            row[idx] for row in rows if row for idx in name_cols
+            if idx < len(row) and row[idx] and row[idx].strip() != ""
+        ]
+        p["names_text"] = join_char.join(name_cells)
+        p["has_names"] = (
+            bool(name_cols) and len(p["names_text"]) >= config.min_names_chars
         )
     return pages
+
 
 
 def compute_book_order(pages: list[dict]) -> list[str]:
@@ -234,6 +271,30 @@ def page_similarity_matrix(
     )
     sim[np.ix_(ref_idx, cand_idx)] = sub
     return sim
+
+def names_similarity_matrix(
+    ref_pages: list[dict], cand_pages: list[dict], config: DuplicateConfig
+) -> np.ndarray:
+    """
+    Similarity matrix using names_text for pairs where both pages have a
+    valid names column; 0 elsewhere.
+    """
+    sim = np.zeros((len(ref_pages), len(cand_pages)))
+    ref_idx = np.where([p["has_names"] for p in ref_pages])[0]
+    cand_idx = np.where([p["has_names"] for p in cand_pages])[0]
+    if len(ref_idx) == 0 or len(cand_idx) == 0:
+        return sim
+
+    sub = process.cdist(
+        [ref_pages[i]["names_text"] for i in ref_idx],
+        [cand_pages[j]["names_text"] for j in cand_idx],
+        scorer=config.scorer,
+        score_cutoff=config.threshold,
+        workers=config.n_workers,
+    )
+    sim[np.ix_(ref_idx, cand_idx)] = sub
+    return sim
+
 
 def year_inside_valid_bounds(year, valid_year_bounds):
     if year is None:
@@ -301,8 +362,14 @@ def match_ref_group_to_candidates(
     config: DuplicateConfig,
     duplicate_page_matches: dict[PageKey, list],
 ) -> None:
-    """Score one reference group against candidates and record matches in place."""
-    sim_m = page_similarity_matrix(ref_group, year_eligible_cands, config)
+    """
+    Score one reference group against candidates and record matches in place.
+    """
+    whole_sim = page_similarity_matrix(ref_group, year_eligible_cands, config)
+    names_sim = names_similarity_matrix(
+        ref_group, year_eligible_cands, config
+    )
+    sim_m = np.maximum(whole_sim, names_sim)
     threshold = config.threshold
 
     for cand_i, cand_page in enumerate(year_eligible_cands):
@@ -359,10 +426,13 @@ def find_duplicate_pages(
     book_order = compute_book_order(pages)
     # Pages with no informative rows cannot produce meaningful duplicate matches
     # on either side so they are excluded from comparison
-    pages_to_compare = pages
+    # Exclude pages with no fallback text to avoid fuzz.ratio("", "") == 100.
+    pages_to_compare = [p for p in pages if len(p["text"]) > 0]
     if config.min_info_count > 0:
         pages_to_compare = [
-            p for p in pages if p["info_count"] >= config.min_info_count
+            p
+            for p in pages_to_compare
+            if p["info_count"] >= config.min_info_count
         ]
     # exclude pages with years out of bounds
     if config.allow_invalid_years is False:
