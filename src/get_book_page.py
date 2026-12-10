@@ -101,7 +101,10 @@ def format_cell(
 
 
 def build_markdown_table(
-    events: list[dict], truncate: int | None = None, use_raw: bool = False
+    events: list[dict],
+    truncate: int | None = None,
+    use_raw: bool = False,
+    column_filter: set[str] | None = None,
 ) -> str:
     row_key = "row_data" if use_raw else "row_data_filled"
 
@@ -117,8 +120,24 @@ def build_markdown_table(
     if n_cols == 0:
         return "(no columns on page)"
 
+    if column_filter is not None:
+        # Use first informative event's col_labels in case row 0 is empty.
+        col_labels = next(
+            (e.get("col_labels") for e in events if e.get("col_labels")),
+            {},
+        )
+        included_cols = [
+            i for i in range(n_cols)
+            if (col_labels.get(f"col_{i}") or {}).get("column_type")
+            in column_filter
+        ]
+        if not included_cols:
+            return "(no columns match filter)"
+    else:
+        included_cols = list(range(n_cols))
+
     headers = []
-    for i in range(n_cols):
+    for i in included_cols:
         name = col_names[i] if i < len(col_names) and col_names[i] else ""
         label = f"{i}: {name}" if name else str(i)
         headers.append(format_cell(label, truncate))
@@ -130,17 +149,18 @@ def build_markdown_table(
             vals = [""] * n_cols
         else:
             vals = list(raw_row) + [""] * (n_cols - len(raw_row))
-        rows.append([format_cell(v, truncate) for v in vals[:n_cols]])
+        rows.append([format_cell(vals[i], truncate) for i in included_cols])
 
+    n_included = len(included_cols)
     col_widths = [
         max(3, len(headers[i]), *(len(r[i]) for r in rows))
-        for i in range(n_cols)
+        for i in range(n_included)
     ]
 
     def render_row(cells: list[str]) -> str:
-        padded = [cells[i].ljust(col_widths[i]) for i in range(n_cols)]
+        padded = [cells[i].ljust(col_widths[i]) for i in range(n_included)]
         return "| " + " | ".join(padded) + " |"
 
-    sep = "| " + " | ".join("-" * col_widths[i] for i in range(n_cols)) + " |"
+    sep = "| " + " | ".join("-" * col_widths[i] for i in range(n_included)) + " |"
     lines = [render_row(headers), sep, *(render_row(r) for r in rows)]
     return "\n".join(lines)

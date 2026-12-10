@@ -1,4 +1,5 @@
 import csv
+from itertools import zip_longest
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -35,7 +36,9 @@ def load_single_table_books(metadata_path):
         + "_"
         + metadata["source"].astype(str)
     )
-    return metadata[metadata["side"] == "both"]
+    # Unprinted books (print is NaN) with side=="both" are two independent
+    # facing pages sharing a direction, not one table split across two pages.
+    return metadata[(metadata["side"] == "both") & (metadata["print"].notna())]
 
 
 ## Locating files
@@ -102,11 +105,26 @@ def group_paths_by_page(file_paths):
     return pages
 
 
+def _pad_row(row, target_cols: int) -> list[str]:
+    cells = list(row[0]) if row is not None else []
+    if len(cells) < target_cols:
+        cells.extend([""] * (target_cols - len(cells)))
+    return cells
+
+
 def merge_rows(left_page, right_page):
-    return [
-        (left_row[0] + right_row[0], left_row[1], left_row[2])
-        for left_row, right_row in zip(left_page, right_page)
-    ]
+    left_cols = max((len(row[0]) for row in left_page), default=0)
+    right_cols = max((len(row[0]) for row in right_page), default=0)
+
+    merged = []
+    for row_idx, (left_row, right_row) in enumerate(
+        zip_longest(left_page, right_page)
+    ):
+        left_cells = _pad_row(left_row, left_cols)
+        right_cells = _pad_row(right_row, right_cols)
+        meta_row = left_row if left_row is not None else right_row
+        merged.append((left_cells + right_cells, meta_row[1], row_idx))
+    return merged
 
 
 def _pick_fullest(paths: list[str], pages_map: dict) -> str:

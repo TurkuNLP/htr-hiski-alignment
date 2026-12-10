@@ -53,7 +53,24 @@ def main():
         action="store_true",
         help="Use row_data instead of row_data_filled",
     )
+    parser.add_argument(
+        "--filter-col-types",
+        type=str,
+        default="",
+        help=(
+            "Only include columns with type matching one listed here." \
+            'Example (all column types): "toponyms,names,dates,numbers,other"'
+            '\nDefault: ""'
+        ),
+    )
     args = parser.parse_args()
+
+    column_filter = args.filter_col_types
+    if column_filter == "":
+        column_filter = None
+    else:
+        column_filter = set(column_filter.split(","))
+
 
     assert args.truncate is None or args.truncate > 1, (
         "Error: -t/--truncate must be a positive integer."
@@ -71,7 +88,12 @@ def main():
     )
 
     print(
-        build_markdown_table(events, truncate=args.truncate, use_raw=args.raw)
+        build_markdown_table(
+            events,
+            truncate=args.truncate,
+            use_raw=args.raw,
+            column_filter=column_filter,
+        )
     )
 
 

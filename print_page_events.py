@@ -50,7 +50,7 @@ def main():
         default=DEFAULT_METADATA_CSV,
         help=(
             f"Metadata CSV mapping parish_normalized to parish_id "
-            "(default: {DEFAULT_METADATA_CSV})",
+            "(default: {DEFAULT_METADATA_CSV})"
         )
     )
     parser.add_argument(
