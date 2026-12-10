@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import argparse
+import re
 import pandas as pd
 from pathlib import Path
 from natsort import natsorted
@@ -93,6 +94,16 @@ GATHER_COLUMNS = [
     "img_range_end",
 ]
 
+# Split source on "_", "-", or whitespace so "ap" matches only as a standalone
+# token (e.g. "ksrk_ap_sis", "msrk_mko9-ap") and not substrings like
+# "lappeenranta".
+AP_TOKEN_SPLIT_PATTERN = re.compile(r"[_\-\s]+")
+
+
+def is_ap_source(source: str) -> bool:
+    """Return True if source contains standalone token 'ap'."""
+    return "ap" in AP_TOKEN_SPLIT_PATTERN.split(source.lower())
+
 all_file_paths = gather_file_paths(
     csv_data_directory=CSV_DATA_DIRECTORY,
     book_migration_metadata=book_migration_metadata,
@@ -100,13 +111,20 @@ all_file_paths = gather_file_paths(
     book_type_separators=BOOK_TYPE_SEPARATORS
 )
 
-book_to_print_type = (
-    book_migration_metadata[
-        [
-            "book", "in_out", "print"
-        ]
-    ].set_index(["book", "in_out"])["print"].to_dict()
+book_to_source = (
+    book_migration_metadata[["book", "source"]]
+    .drop_duplicates()
+    .assign(source=lambda df: df["source"].astype(str).str.lower())
+    .set_index("book")["source"]
+    .to_dict()
 )
+
+book_to_print_type = {
+    (book, f"{start}-{end}", in_out): print_type
+    for book, start, end, in_out, print_type in book_migration_metadata[
+        ["book", "img_range_start", "img_range_end", "in_out", "print"]
+    ].itertuples(index=False, name=None)
+}
 
 book_page_side_to_year = event_year_df#event_year_df[~(event_year_df["book_id"] == 0)]
 book_page_side_to_year["key"] = (
@@ -132,17 +150,18 @@ def get_columns(print_type, side):
     return cols, cols_categorized
 
 def iter_book_rows(book, image_ranges):
-    doctype, parish, book_source, year_start, year_end = parse_book_name(
+    doctype, parish, _, year_start, year_end = parse_book_name(
         book, BOOK_TYPE_SEPARATORS
     )
     parish_id = parish_to_parish_id[parish]
-    is_ap = "ap" in book_source
+    book_source = book_to_source[book]
+    is_ap = is_ap_source(book_source)
 
     for image_range, directions in image_ranges.items():
         range_start, range_end = image_range.split("-")
         for in_out, file_paths in directions.items():
             pages, _ = read_files(file_paths)
-            print_type = book_to_print_type[(book, in_out)]
+            print_type = book_to_print_type[(book, image_range, in_out)]
 
             for file_path, page in zip(file_paths, pages):
                 split_path = file_path.split("_")

@@ -36,6 +36,7 @@ OUTPUT_COLUMNS = [
     "book",
     "doctype",
     "book_source",
+    "is_ap",
     "book_year_start",
     "book_year_end",
     "print_type",
@@ -120,7 +121,9 @@ def main():
             groups[key].append(e)
     
         pages_filled = [
-            transpose_page_table([e["row_data_filled"] for e in members])
+            transpose_page_table(
+                [e.get("row_data_filled") or [] for e in members]
+            )
             for members in groups.values()
         ]
         toponym_cols_per_page = find_toponym_columns_batch(
@@ -132,7 +135,8 @@ def main():
             groups.items(), toponym_cols_per_page
         ):
             toponyms = categorize_toponym_columns(
-                toponym_cols, members[0]["col_names_categorized"]
+                toponym_cols,
+                members[0].get("col_names_categorized") or [],
             )
             matched_cols = {col_idx for col_idx, _ in toponyms}
             page_leftovers = [
@@ -143,7 +147,7 @@ def main():
                 leftovers[f"{book}/{page_n}/{side}/{direction}"] = page_leftovers
                 leftovers_updated = True
             for e in members:
-                row = e["row_data_filled"]
+                row = e.get("row_data_filled") or []
                 e["possibly_related_toponyms"] = [
                     [col_idx, row[col_idx] if col_idx < len(row) else "", category]
                     for col_idx, category in toponyms

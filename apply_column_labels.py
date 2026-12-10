@@ -93,8 +93,7 @@ def apply_labels_to_parish(
                 )
                 matched_indices = {col_idx for col_idx, _ in matched}
                 page_leftovers = [
-                    col_idx
-                    for col_idx in detected_cols
+                    col_idx for col_idx in detected_cols
                     if col_idx not in matched_indices
                 ]
                 if page_leftovers:
